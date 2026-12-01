@@ -2719,6 +2719,14 @@ func getIdentityMapping(mapFileName string) ([]specs.LinuxIDMapping, error) {
 	mapFile := path.Join("/proc/self", mapFileName)
 	file, err := os.Open(mapFile)
 	if err != nil {
+		// No /proc/self/{uid,gid}_map means the kernel was built without user
+		// namespaces (CONFIG_USER_NS unset), which is how Android ships. A process
+		// on such a kernel can only be in the initial user namespace, whose mapping
+		// is the identity: there is nothing else it could be. Report that instead
+		// of failing the container before it starts.
+		if os.IsNotExist(err) {
+			return []specs.LinuxIDMapping{{ContainerID: 0, HostID: 0, Size: math.MaxUint32}}, nil
+		}
 		return nil, fmt.Errorf("failed to open %s: %v", mapFile, err)
 	}
 	defer file.Close()
