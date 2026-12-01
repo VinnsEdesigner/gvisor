@@ -32,6 +32,48 @@ import (
 
 // nsCloneFlag returns the clone flag that can be used to set a namespace of
 // the given type.
+// nsProcName is the name a namespace type has under /proc/self/ns.
+func nsProcName(nst specs.LinuxNamespaceType) string {
+	switch nst {
+	case specs.IPCNamespace:
+		return "ipc"
+	case specs.MountNamespace:
+		return "mnt"
+	case specs.NetworkNamespace:
+		return "net"
+	case specs.PIDNamespace:
+		return "pid"
+	case specs.UTSNamespace:
+		return "uts"
+	case specs.UserNamespace:
+		return "user"
+	case specs.CgroupNamespace:
+		return "cgroup"
+	}
+	return ""
+}
+
+// KernelSupportsNamespace reports whether this kernel was built with the given
+// namespace.
+//
+// The kernel creates one /proc/self/ns entry per compiled-in namespace, so the
+// absence of an entry is the only reliable signal available to a userspace
+// program: there is no syscall that asks "do you have PID namespaces". Asking
+// anyway is not harmless. clone(2) fails with EINVAL, which os/exec surfaces as
+// "fork/exec /proc/self/exe: invalid argument" -- a message that reads as a
+// broken binary rather than as an unsupported feature.
+//
+// Android ships this way: CONFIG_PID_NS and CONFIG_USER_NS are not set, so
+// /proc/self/ns holds cgroup, mnt, net and uts and nothing else.
+func KernelSupportsNamespace(nst specs.LinuxNamespaceType) bool {
+	name := nsProcName(nst)
+	if name == "" {
+		return true
+	}
+	_, err := os.Stat("/proc/self/ns/" + name)
+	return err == nil
+}
+
 func nsCloneFlag(nst specs.LinuxNamespaceType) uintptr {
 	switch nst {
 	case specs.IPCNamespace:
@@ -174,6 +216,12 @@ func startInNS(cmd *exec.Cmd, nss []specs.LinuxNamespace) ([]func() error, error
 
 	var deferFuncs []func() error
 	for _, ns := range nss {
+		if ns.Path == "" && !KernelSupportsNamespace(ns.Type) {
+			// See KernelSupportsNamespace: requesting one makes clone(2) fail with
+			// EINVAL, which buries the real reason in an exec error.
+			log.Warningf("kernel has no %v namespace; starting without it", ns.Type)
+			continue
+		}
 		if ns.Path == "" {
 			// No path.  Just set a flag to create a new namespace.
 			cmd.SysProcAttr.Cloneflags |= nsCloneFlag(ns.Type)
@@ -260,6 +308,13 @@ func MaybeRunAsRoot() error {
 
 	// Current process doesn't have required capabilities, create user namespace
 	// and run as root inside the namespace to acquire capabilities.
+	if !KernelSupportsNamespace(specs.UserNamespace) {
+		// Re-executing with CLONE_NEWUSER on a kernel without user namespaces
+		// fails with EINVAL, which is indistinguishable from a broken binary.
+		// Say what is actually wrong instead.
+		return fmt.Errorf("need CAP_SYS_ADMIN, CAP_SYS_CHROOT, CAP_SETUID and " +
+			"CAP_SETGID, and this kernel has no user namespaces to acquire them in")
+	}
 	log.Infof("*** Re-running as root in new user namespace ***")
 
 	cmd := exec.Command("/proc/self/exe", os.Args[1:]...)
