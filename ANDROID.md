@@ -293,6 +293,25 @@ Sentry's own filesystem mount interacting with Android's kernel.
 `tools/debug-unprivileged.sh --device` reproduces either variant in about forty
 seconds, and `OVERLAY2=root:memory` selects the second.
 
+### The sentry exits silently
+
+With the FD table instrumented (`runsc/boot/vfs.go` logs `ioFD`, the rootfs conf and
+`/proc/self/fd` before the mount), the device run never reaches that line:
+
+```
+I vfs.go:561] Configuring container's file system
+D connection.go:165] sock read failed, closing connection: EOF
+I cli.go:323] Exiting with status: 0
+```
+
+and `--panic-log` is empty, so the Sentry is not panicking — it exits during
+`ConfigureContainerFS`, before `createMountNamespace`. On the host the same build
+reaches the mount and succeeds.
+
+That is where this stops being a guard to add: the next step is to instrument
+`ConfigureContainerFS` step by step, or capture the Sentry's stdout/stderr, because
+the process is leaving without saying why.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
