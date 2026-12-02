@@ -178,6 +178,32 @@ setup, not a guard.
 
 So: nine walls removed, and the tenth is structural.
 
+### The unrooted run, latest state
+
+Two more walls fell after the ones above:
+
+| Wall | Fix |
+|---|---|
+| `resolving capabilities: /proc/sys/kernel/cap_last_cap` (gofer) | skip resolution in non-root mode |
+| `panic: nil pointer` in `ResolvedThreadCaps.Apply` | key the apply on `resolvedCaps != nil` — my own bug from the skip above |
+| `failed to chroot to ".../rootfs": operation not permitted` (gofer) | serve the bundle by absolute path instead of chrooting |
+| `mounting root with overlay: input/output error` | `--overlay2=none`, no patch needed |
+
+It now stops here:
+
+```
+starting sandbox: failed to setupFS: creating mount namespace:
+creating root file system: invalid argument
+```
+
+which is `runsc/boot/vfs.go:708`, `MountDisconnected` mounting the gofer's
+filesystem inside the Sentry. The gofer is alive at that point (the earlier
+`broken pipe` is gone), so this is the Sentry's own filesystem attach returning
+EINVAL.
+
+Everything above is gated on `--TESTONLY-unsafe-nonroot`, so the rooted path —
+the one that actually works — is unchanged.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 

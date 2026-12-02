@@ -311,7 +311,9 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 
 	// Look up our own caps (needs procfs).
 	var resolvedCaps *sandboxsetup.ResolvedThreadCaps
-	if g.applyCaps {
+	if g.applyCaps && !conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+		// Resolving caps reads /proc/sys/kernel/cap_last_cap, which Android denies
+		// to an unprivileged process, and there is nothing to apply in non-root mode.
 		var err error
 		resolvedCaps, err = sandboxsetup.ResolveThreadCaps(capsToApply, nil)
 		if err != nil {
@@ -326,7 +328,9 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 		g.syncFDs.unmountProcfs()
 	}
 
-	if g.applyCaps {
+	// Keyed on resolvedCaps, not applyCaps: in non-root mode the resolution is
+	// skipped above, and applying a nil set panics.
+	if resolvedCaps != nil {
 		if err := resolvedCaps.Apply(nil); err != nil {
 			util.Fatalf("applying caps to all threads: %v", err)
 		}
@@ -349,11 +353,17 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 		}
 	}
 
-	if err := unix.Chroot(root); err != nil {
-		util.Fatalf("failed to chroot to %q: %v", root, err)
-	}
-	if err := unix.Chdir("/"); err != nil {
-		util.Fatalf("changing working dir: %v", err)
+	if conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+		// chroot(2) needs CAP_SYS_CHROOT, which an unprivileged process does not have.
+		// The gofer serves the bundle by absolute path instead of from a new root.
+		log.Warningf("non-root mode: serving %q without chroot", root)
+	} else {
+		if err := unix.Chroot(root); err != nil {
+			util.Fatalf("failed to chroot to %q: %v", root, err)
+		}
+		if err := unix.Chdir("/"); err != nil {
+			util.Fatalf("changing working dir: %v", err)
+		}
 	}
 	log.Infof("Process chroot'd to %q", root)
 
