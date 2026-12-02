@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -57,6 +58,7 @@ func SetProcSelfFD(fd int) {
 func reopenFD(hostFD int, flags int) (int, error) {
 	// The magic link must be followed.
 	flags = (flags | hostOpenFlags) &^ unix.O_NOFOLLOW
+	fmt.Fprintf(os.Stderr, "directfs openat(fd=%d, flags=%#x)\n", hostFD, flags)
 	return unix.Openat(procSelfFD, strconv.Itoa(hostFD), flags, 0)
 }
 

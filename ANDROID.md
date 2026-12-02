@@ -448,6 +448,34 @@ Two more things are ruled out by measurement:
 To go further the caller needs a stack, which means either `ptrace` on the Sentry or
 an instrumented build that logs every `unix.Openat` with its path and flags.
 
+### The instrumented openat sites are not it
+
+`pkg/fd.OpenAt` and the DirectFS `unix.Openat(/proc/self/fd/<n>)` were instrumented to
+print to stderr, which is captured (the `mmap_min_addr` fallback message appears
+there). Neither prints before the kill:
+
+```
+EXIT=128
+dbg.log: sandbox "dbgop" was killed by signal bad system call (31)
+```
+
+So the fatal `openat` is made by some *other* raw `unix.Openat` in the Sentry — there
+are dozens — and finding it by elimination has run out of cheap steps.
+
+### Where this leaves the unrooted question
+
+Five platform policies, each sufficient on its own, and the last one is a seccomp rule
+on an `openat` that a plain app process can make freely:
+
+1. no capabilities (`CapEff 0`);
+2. no user namespaces (`CONFIG_USER_NS` unset);
+3. SELinux (`proc_net` reads, `mounton`, `anon_inodefs`);
+4. seccomp `KILL_PROCESS` on `openat` (`sig=31 syscall=257 code=0x80000000`);
+5. and the app sandbox generally.
+
+Fifteen gVisor-side walls are fixed and committed. The sixteenth is the OS.
+**Rooted Android is the supported configuration, and it is green.**
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 

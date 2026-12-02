@@ -220,6 +220,7 @@ func Open(path string, openmode int, perm uint32) (*FD, error) {
 
 // OpenAt is equivalent to openat(2).
 func OpenAt(dir *FD, path string, flags int, mode uint32) (*FD, error) {
+	fmt.Fprintf(os.Stderr, "fd.OpenAt(%q, flags=%#x)\n", path, flags)
 	f, err := unix.Openat(dir.FD(), path, flags, mode)
 	if err != nil {
 		return nil, err
