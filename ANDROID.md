@@ -123,7 +123,30 @@ So "patch it to return fake namespaces" is the wrong lever: the container's name
 are *already* entirely faked by the Sentry, and the host-side ones can only be skipped,
 which is done. What remains is a privilege requirement, and it is not a flag.
 
-**Conclusion: root is required on Android.** Unrooted, proot is the only container
+### The list is finite, and short
+
+An earlier revision of this file called it an unknown-length tail. That was wrong.
+Every privileged operation on the path, from the code:
+
+| # | Operation | Site | State |
+|---|---|---|---|
+| 1 |  on a pidfd (a probe) |  | **patched** — its own doc says "returns 0 on hosts without pidfs" |
+| 2 | namespace creation (, ...) |   | **patched** — skipped when euid != 0 |
+| 3 | chroot | ,  | already a flag:  |
+| 4 |  |  | already tolerant — logs and continues |
+| 5 | setuid/gid mappings |  | skipped when there is no userns |
+| 6 | control socket placement |  | config: tries the root dir, , ,  |
+
+With 1 and 2 in, an unprivileged run gets past the gofer and stops at 6 — the socket
+cannot be created in any of the four candidate directories, which is a path-length or
+permissions question rather than a privilege one.
+
+So this is a bounded list, not a research project. What it produces at the end is a
+different question: with 2, 3 and 5 skipped, the sandbox shares the caller's
+namespaces and root, so what remains is gVisor's syscall emulation with none of its
+host-side isolation — which is exactly the "compatibility, not isolation" trade.
+
+**As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
 ## Not isolation

@@ -756,7 +756,11 @@ func ProcessIdentity(pid int) (uint64, error) {
 func pidfdIdentity(pidfd int) (uint64, error) {
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(pidfd, &fs); err != nil {
-		return 0, fmt.Errorf("cannot statfs pidfd: %w", err)
+		// ProcessIdentity documents "returns 0 on hosts without pidfs". A host that
+		// refuses statfs on a pidfd has no usable identity either -- Android denies it
+		// to an unprivileged process -- so report that instead of failing the whole
+		// container. This is a probe, not a step.
+		return 0, nil
 	}
 	if fs.Type != PIDFS_MAGIC {
 		return 0, nil

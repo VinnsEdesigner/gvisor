@@ -216,6 +216,12 @@ func startInNS(cmd *exec.Cmd, nss []specs.LinuxNamespace) ([]func() error, error
 
 	var deferFuncs []func() error
 	for _, ns := range nss {
+		// Creating any of these needs CAP_SYS_ADMIN in the current user namespace, and
+		// an unprivileged process has no capabilities at all (Android: CapEff 0).
+		if ns.Path == "" && unix.Geteuid() != 0 {
+			log.Warningf("unprivileged: not creating a %v namespace", ns.Type)
+			continue
+		}
 		if ns.Path == "" && !KernelSupportsNamespace(ns.Type) {
 			// See KernelSupportsNamespace: requesting one makes clone(2) fail with
 			// EINVAL, which buries the real reason in an exec error.
