@@ -397,6 +397,30 @@ kill is silent by design.
 
 Both probes are in `tools/`: `scprobe` (syscall sweep) and `openprobe` (openat flags).
 
+### Ruled out: flags, syscall, gVisor's own filter
+
+The kill is an app-domain seccomp rule on `openat`, and the obvious explanations are
+gone:
+
+* **not gVisor's filter** — `prepareSeccompFilters` is skipped in non-root mode and
+  the Sentry logs it; the kill persists;
+* **not the syscall** — 22 candidates (`membarrier`, `userfaultfd`, `perf_event_open`,
+  `bpf`, `io_uring_setup`, `keyctl`, `ptrace`, `mount`, `unshare`, `setns`, `clone3`,
+  …) all survive when a plain app process makes them;
+* **not the flags** — 23 `openat` variants survive, including `O_PATH`,
+  `O_TMPFILE`, `O_DIRECTORY`, `O_NOFOLLOW`, `O_NOATIME`, `O_DIRECT`, `O_SYNC`,
+  `O_ASYNC`, `O_LARGEFILE`, `O_RDONLY|O_CLOEXEC`, and the same on `/proc/version`
+  and `/proc/sys/vm/mmap_min_addr`.
+
+The Sentry binary is built stripped (`go tool nm` reports "no symbol section"), so
+`ip=0x41518e` from the audit record cannot be resolved to a function without a
+rebuild with symbols — that is the next concrete step, and it is a build flag, not a
+guess.
+
+Until then the honest position stands: **rooted Android is green; unrooted is
+blocked by Android's seccomp policy on an `openat` the Sentry makes**, with every
+cheap explanation eliminated and the audit record captured verbatim.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
