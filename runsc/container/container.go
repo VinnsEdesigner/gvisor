@@ -2051,26 +2051,32 @@ func (c *Container) createGoferProcess(conf *config.Config, specFile *os.File, m
 	} else {
 		userNS, ok := specutils.GetNS(specs.UserNamespace, c.Spec)
 		if !ok {
-			return nil, nil, nil, nil, fmt.Errorf("unable to run a rootless container without userns")
-		}
-		nss = append(nss, userNS)
-		if sandbox.CanUseUnprivilegedMapping(c.Spec) {
-			specutils.SetUIDGIDMappings(cmd, c.Spec)
-			cmd.SysProcAttr.GidMappingsEnableSetgroups = false
+			// Android, and any kernel without CONFIG_USER_NS: this process is
+			// unprivileged and there is no user namespace to bootstrap from.
+			// Refusing here makes the runtime unusable on such a device, so
+			// continue with no mapping at all. The gofer then runs as this uid,
+			// which is the same confinement the app already has.
+			log.Warningf("no user namespace: running as uid %d without a mapping", unix.Geteuid())
 		} else {
-			setUserMappings = true
-		}
-		usernsSync, err = sandbox.ConfigureCmdForRootless(cmd, &donations)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		defer usernsSync.Close()
-		uid, gid := sandbox.SandboxUserGroupIDs(c.Spec)
-		if uid != 0 {
-			cmd.Args = append(cmd.Args, fmt.Sprintf("--uid=%d", uid))
-		}
-		if gid != 0 {
-			cmd.Args = append(cmd.Args, fmt.Sprintf("--gid=%d", gid))
+			nss = append(nss, userNS)
+			if sandbox.CanUseUnprivilegedMapping(c.Spec) {
+				specutils.SetUIDGIDMappings(cmd, c.Spec)
+				cmd.SysProcAttr.GidMappingsEnableSetgroups = false
+			} else {
+				setUserMappings = true
+			}
+			usernsSync, err = sandbox.ConfigureCmdForRootless(cmd, &donations)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			defer usernsSync.Close()
+			uid, gid := sandbox.SandboxUserGroupIDs(c.Spec)
+			if uid != 0 {
+				cmd.Args = append(cmd.Args, fmt.Sprintf("--uid=%d", uid))
+			}
+			if gid != 0 {
+				cmd.Args = append(cmd.Args, fmt.Sprintf("--gid=%d", gid))
+			}
 		}
 	}
 

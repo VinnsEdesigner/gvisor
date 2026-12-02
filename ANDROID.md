@@ -89,6 +89,43 @@ bazel build //runsc/cmd/sentry:gvisor_sentry //runsc/prewarmer:prewarmer_binary 
 `gvisor-bin/` must hold the real sidecars — `gvisor_sentry` is a separate ~35 MB binary,
 not a symlink to `runsc`. Symlinking them makes the sandbox print usage and exit.
 
+## Why this cannot be made to work without root
+
+Tried, and measured. The refusal is a *policy check*, so it can be removed:
+
+```
+// runsc/container/container.go — when the spec has no user namespace
+log.Warningf("no user namespace: running as uid %d without a mapping", unix.Geteuid())
+```
+
+Rebuilt with that, run as uid 2000 on the emulator, and the run gets past the check
+and stops one step later:
+
+```
+running container: creating container: cannot create gofer process:
+cannot statfs pidfd: permission denied
+```
+
+The cause is not SELinux (no AVC denials) and not a namespace:
+
+```
+$ adb shell 'grep CapEff /proc/self/status'     # as an ordinary Android user
+CapEff: 0000000000000000
+```
+
+An unprivileged Android process has **zero capabilities**. `mount(2)`, `chroot(2)`,
+`unshare(2)`, `setuid(2)` and `setrlimit(2)` all gate on them, and they are what a
+sandbox uses to stand itself up. Namespaces can be skipped — that is patches 1 and 2 —
+but capabilities cannot be faked, and there is no user namespace to bootstrap a set
+from because the kernel has none.
+
+So "patch it to return fake namespaces" is the wrong lever: the container's namespaces
+are *already* entirely faked by the Sentry, and the host-side ones can only be skipped,
+which is done. What remains is a privilege requirement, and it is not a flag.
+
+**Conclusion: root is required on Android.** Unrooted, proot is the only container
+mechanism available, and it cannot mount, so it cannot run images.
+
 ## Not isolation
 
 Without user namespaces an escape from the sandbox lands at the app's uid. This makes
