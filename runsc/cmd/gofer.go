@@ -393,7 +393,7 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 	}
 	log.Debugf("Process running as uid=%d euid=%d gid=%d egid=%d groups=%v canSetGroups=%t", ruid, euid, rgid, egid, groups, canSetGroups)
 
-	cfgs := g.connectionConfigs(spec, root)
+	cfgs := g.connectionConfigs(spec, conf, root)
 
 	// Initialize filters.
 	procSelfFD := fsgofer.ProcSelfFD()
@@ -512,16 +512,22 @@ func rejectDirOrSymlinkRoot(cfg connectionConfig, directFS bool, hostFS filter.H
 // connectionConfigs returns the configuration of each lisafs connection of
 // the gofer. root is the path of the root mount before the gofer changed its
 // root directory.
-func (g *Gofer) connectionConfigs(spec *specs.Spec, root string) []connectionConfig {
+func (g *Gofer) connectionConfigs(spec *specs.Spec, conf *config.Config, root string) []connectionConfig {
 	cfgs := make([]connectionConfig, 0, len(spec.Mounts)+1)
 
 	ioFDs := g.ioFDs
 	rootfsConf := g.mountConfs[0]
 	if rootfsConf.ShouldUseLisafs() {
 		// Start with root mount, then add any other additional mount as needed.
+		rootMountPath := "/" // fsgofer process is always chroot()ed. So serve root.
+		if conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+			// The gofer is not chrooted in this mode, so "/" is the host root rather
+			// than the bundle's rootfs. Serve the rootfs by its own path.
+			rootMountPath = root
+		}
 		cfgs = append(cfgs, connectionConfig{
 			ioFD:             ioFDs[0],
-			mountPath:        "/", // fsgofer process is always chroot()ed. So serve root.
+			mountPath:        rootMountPath,
 			readonly:         (spec.Root != nil && spec.Root.Readonly) || rootfsConf.ShouldUseOverlayfs(),
 			suppressDirectFS: rootfsConf.SuppressDirectFS,
 		})

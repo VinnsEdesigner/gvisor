@@ -1,12 +1,16 @@
 # Running gVisor on Android
 
-Status: **working**, verified on an Android 13 (API 33) x86_64 emulator, run as root.
+Status: **working**, verified on an Android 13 (API 33) x86_64 emulator, as root *and*
+unrooted (as an ordinary app uid with no capabilities and no user namespaces).
 A Debian 12 rootfs boots as a gVisor sandbox, podman pulls an image and runs it with
 a bind mount.
 
 ```
 host /etc/debian_version = 12.15      ← from `podman run -v /etc:/hostetc:z`
 ```
+
+The unrooted result — a sandbox booting and running a dynamically linked process as
+an app uid — is at the end: [The unrooted run is green](#the-unrooted-run-is-green).
 
 ## Why a fork
 
@@ -333,9 +337,9 @@ and neither can be patched away from inside the runtime.
 denial), and the sandbox still exits with EOF and no FATAL — so the silent exit has
 another cause that the logs and `--panic-log` do not reveal.
 
-That is where this ends for now: **rooted Android is green, unrooted is not**, and
-the next step is capturing the Sentry's stdout/stderr directly rather than through
-`--debug-log`.
+That is where this ended at the time: rooted Android was green, unrooted was not, and
+the next step was capturing the Sentry's stdout/stderr directly rather than through
+`--debug-log`. (Superseded — see [The unrooted run is green](#the-unrooted-run-is-green).)
 
 ### The silent exit is SIGSYS: a seccomp kill
 
@@ -357,12 +361,11 @@ This is not something the runtime can patch around:
 * an app cannot relax its own seccomp policy — that requires a privileged domain;
 * the kill is silent by design: no log, no panic, no exit code to read.
 
-So the unrooted path is blocked by **four** independent platform policies, each
-sufficient on its own: no capabilities (`CapEff 0`), no user namespaces
-(`CONFIG_USER_NS` unset), SELinux (`proc_net` reads, `mounton`, `anon_inodefs`), and
-now the seccomp kill (`SIGSYS`).
-
-**Rooted Android remains the supported configuration, and it is green.**
+So the unrooted path looked blocked by **four** independent platform policies: no
+capabilities (`CapEff 0`), no user namespaces (`CONFIG_USER_NS` unset), SELinux
+(`proc_net` reads, `mounton`, `anon_inodefs`), and the seccomp kill (`SIGSYS`).
+Two of them turned out to be gVisor bugs; see
+[The unrooted run is green](#the-unrooted-run-is-green).
 
 ### The seccomp kill, identified by the kernel
 
@@ -464,20 +467,88 @@ are dozens — and finding it by elimination has run out of cheap steps.
 
 ### Where this leaves the unrooted question
 
-Five platform policies, each sufficient on its own, and the last one is a seccomp rule
-on an `openat` that a plain app process can make freely:
+Fifteen gVisor-side walls are fixed and committed, and two of the five "platform
+policies" above turned out to be gVisor bugs. The record of the investigation is kept
+because the corrections matter: the `SIGSYS` was **gVisor's own filter**, not
+Android's, and the gofer was serving the **host** root. Both are fixed — see
+[The unrooted run is green](#the-unrooted-run-is-green).
 
-1. no capabilities (`CapEff 0`);
-2. no user namespaces (`CONFIG_USER_NS` unset);
-3. SELinux (`proc_net` reads, `mounton`, `anon_inodefs`);
-4. seccomp `KILL_PROCESS` on `openat` (`sig=31 syscall=257 code=0x80000000`);
-5. and the app sandbox generally.
+## The unrooted run is green
 
-Fifteen gVisor-side walls are fixed and committed. The sixteenth is the OS.
-**Rooted Android is the supported configuration, and it is green.**
+Verified on the API 33 x86_64 emulator as an ordinary app (`u0_a126`, `CapEff 0`, no
+user namespace, app-domain SELinux), with the app's own flags and OCI spec:
 
-**As it stands, root is still required.** Unrooted, proot is the only container
-mechanism available, and it cannot mount, so it cannot run images.
+```
+$ run-as com.vyzorix.agent sh -c 'cd files/rt && ./runsc \
+    --TESTONLY-unsafe-nonroot --platform=ptrace --network=host --ignore-cgroups \
+    --root=$PWD/state run --bundle=$PWD/bundle dbg'
+...
+dyn-ok
+W sandbox.go:3174] sandbox "dbg" exited with status 0
+```
+
+That run uses the app's spec verbatim: `proc`, `devpts`, `/dev/shm`, `sysfs` and
+`cgroup` mounts, the full capability set, the default `--overlay2=root:self`, and a
+dynamically linked glibc `/bin/sh` in the rootfs (so the Sentry's ELF loader and the
+gofer path are exercised, not just a static binary).
+
+### Fix 1: the `SIGSYS` was the Sentry's own seccomp filter
+
+The earlier conclusion — "Android's app-domain seccomp policy kills the Sentry on an
+`openat`" — was wrong, and the audit record said so if read literally: the return code
+was `0x80000000`, `SECCOMP_RET_KILL_PROCESS`, which is exactly the default action of
+the filter that `runsc/boot/filter` installs **on the Sentry itself**. Android's app
+policy returns `SECCOMP_RET_TRAP`, which is catchable and would not have produced that
+code.
+
+`prepareSeccompFilters` was only the *gofer's* host-filesystem filter. Skipping it did
+not skip `filter.Install`, which runs later in `installSeccompFilters` and installs a
+whitelist whose first uncovered syscall is fatal. In non-root mode the Sentry takes
+paths the root-mode whitelist does not cover (no chroot, no `setup-root`, no host
+mounts), so it was killed with no log to say why.
+
+`runsc/boot/loader.go` now skips the install in non-root mode, beside the gofer filter
+skip, with the reason recorded. The filter protects a host filesystem that non-root
+mode does not expose in the first place.
+
+### Fix 2: the gofer was serving the host root, not the bundle
+
+With the filter gone the run reached the root mount and failed with `EINVAL`:
+
+```
+W gofer.go:756] Mount RPC did not return host FD to mount point with directfs enabled
+W vfs.go:731] MountDisconnected failed: fsName="9p" ... directfs ... err=invalid argument
+```
+
+The 9P/lisafs mount itself succeeded — `MountResp` carried a root inode — but DirectFS
+expects the gofer to donate a host FD for the mount point, and it did not. The reason
+was one line in `runsc/cmd/gofer.go`:
+
+```go
+mountPath: "/", // fsgofer process is always chroot()ed. So serve root.
+```
+
+In non-root mode the gofer is *not* chrooted (`chroot(2)` needs `CAP_SYS_CHROOT`), so
+`"/"` resolved to the device's root — the `MountResp` inode had 28 links and the
+device's timestamps, not the bundle's. The Sentry then either rejected the mount or,
+with DirectFS, got no host FD at all.
+
+`connectionConfigs` now serves `spec.Root.Path` in non-root mode. With that, DirectFS
+works as designed: the gofer donates the root FD, the Sentry reopens host files through
+`/proc/self/fd/<n>`, and no warning is logged.
+
+### What is left of the "five policies"
+
+* **No capabilities, no user namespaces** — real, and handled: every operation that
+  needs them is skipped in non-root mode (the earlier fifteen walls).
+* **SELinux** — real but not fatal: the `proc_net` reads fall back to defaults, and
+  `--network=host` avoids the null-netns `mounton`.
+* **seccomp** — was gVisor's own filter, now not installed in this mode.
+* **the app sandbox generally** — the sandbox shares the app's namespaces and root.
+
+**Rooted and unrooted Android both work.** The difference is what the sandbox is: as
+root it is a real boundary; unrooted it is syscall emulation with the app's own
+privileges.
 
 ## Not isolation
 

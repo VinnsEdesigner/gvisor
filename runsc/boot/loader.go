@@ -1556,15 +1556,6 @@ func (l *Loader) checkSubcontainerHostFSAccess(conf *config.Config, spec *specs.
 }
 
 func (l *Loader) prepareSeccompFilters(hostFS filter.HostFSAccess) error {
-	if l.root.conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
-		// This filter is a whitelist and kills the process on any syscall it does not
-		// name. In non-root mode the Sentry takes paths the normal policy does not
-		// cover (no chroot, no setup-root), so installing it kills the sandbox with
-		// SIGSYS the first time it strays. There is no host filesystem to protect in
-		// that mode anyway.
-		log.Warningf("non-root mode: not installing the gofer seccomp filter")
-		return nil
-	}
 	if hostFS < filter.HostFSNone || hostFS > filter.HostFSReadWrite {
 		return fmt.Errorf("invalid host filesystem access level: %v", hostFS)
 	}
@@ -1597,6 +1588,13 @@ func (l *Loader) installSeccompFilters(hostFS filter.HostFSAccess) error {
 	}
 	if l.root.conf.DisableSeccomp {
 		log.Warningf("*** SECCOMP WARNING: syscall filter is DISABLED. Running in less secure mode.")
+	} else if l.root.conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+		// The filter is a whitelist whose default action is SECCOMP_RET_KILL_PROCESS.
+		// In non-root mode the Sentry takes paths the root-mode policy does not cover
+		// (no chroot, no setup-root, no host mounts), so the first syscall outside the
+		// whitelist kills the sandbox with SIGSYS and no log to say so. There is no
+		// host filesystem to protect in this mode either.
+		log.Warningf("non-root mode: not installing the sandbox seccomp filter")
 	} else {
 		hostnet := l.root.conf.Network == config.NetworkHost
 		var nvproxyCaps nvconf.DriverCaps

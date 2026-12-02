@@ -597,24 +597,6 @@ func (c *containerMounter) mountAll(rootCtx context.Context, rootCreds *auth.Cre
 	return mns, nil
 }
 
-// fdTableSnapshot renders /proc/self/fd, so a mount that fails can be compared
-// against the descriptor it was told to use.
-func fdTableSnapshot() string {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return "unreadable: " + err.Error()
-	}
-	var b strings.Builder
-	for _, e := range entries {
-		target, _ := os.Readlink("/proc/self/fd/" + e.Name())
-		b.WriteString(e.Name())
-		b.WriteString("->")
-		b.WriteString(target)
-		b.WriteString(" ")
-	}
-	return b.String()
-}
-
 // createMountNamespace creates the container's root mount and namespace.
 func (c *containerMounter) createMountNamespace(ctx context.Context, spec *specs.Spec, conf *config.Config, creds *auth.Credentials) (*vfs.MountNamespace, error) {
 	rootfsConf := c.goferMountConfs[0]
@@ -636,7 +618,6 @@ func (c *containerMounter) createMountNamespace(ctx context.Context, spec *specs
 	}
 
 	ioFD := c.goferFDs.remove()
-	log.Warningf("root mount: ioFD=%d rootfsConf=%v sentry fds: %s", ioFD, rootfsConf, fdTableSnapshot())
 
 	var (
 		fsName string

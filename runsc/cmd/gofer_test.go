@@ -23,6 +23,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/runsc/cmd/sandboxsetup"
+	"gvisor.dev/gvisor/runsc/config"
 	"gvisor.dev/gvisor/runsc/gofer/fs/filter"
 	"gvisor.dev/gvisor/runsc/specutils"
 )
@@ -503,6 +504,8 @@ func TestConnectionConfigs(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		spec       *specs.Spec
+		conf       *config.Config
+		root       string
 		mountConfs []specutils.GoferMountConf
 		ioFDs      []int
 		devIoFD    int
@@ -603,6 +606,20 @@ func TestConnectionConfigs(t *testing.T) {
 			},
 		},
 		{
+			name: "non-root serves the bundle rootfs by path",
+			spec: &specs.Spec{Root: &specs.Root{Path: "/data/app/rootfs"}},
+			conf: &config.Config{TestOnlyAllowRunAsCurrentUserWithoutChroot: true},
+			root: "/data/app/rootfs",
+			mountConfs: []specutils.GoferMountConf{
+				{Lower: specutils.Lisafs, Upper: specutils.NoOverlay},
+			},
+			ioFDs:   []int{10},
+			devIoFD: -1,
+			want: []wantCfg{
+				{ioFD: 10, mountPath: "/data/app/rootfs"},
+			},
+		},
+		{
 			name: "overlaid rootfs is readonly",
 			spec: &specs.Spec{Root: &specs.Root{Readonly: false}},
 			mountConfs: []specutils.GoferMountConf{
@@ -621,7 +638,15 @@ func TestConnectionConfigs(t *testing.T) {
 				devIoFD:    tc.devIoFD,
 				mountConfs: tc.mountConfs,
 			}
-			got := g.connectionConfigs(tc.spec, "/root")
+			conf := tc.conf
+			if conf == nil {
+				conf = &config.Config{}
+			}
+			root := tc.root
+			if root == "" {
+				root = "/root"
+			}
+			got := g.connectionConfigs(tc.spec, conf, root)
 			if len(got) != len(tc.want) {
 				t.Fatalf("connectionConfigs() returned %d entries (%+v), want %d (%+v)", len(got), got, len(tc.want), tc.want)
 			}
