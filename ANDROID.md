@@ -312,6 +312,31 @@ That is where this stops being a guard to add: the next step is to instrument
 `ConfigureContainerFS` step by step, or capture the Sentry's stdout/stderr, because
 the process is leaving without saying why.
 
+### SELinux denials, and a silent exit that outlives them
+
+`adb logcat` shows what the log files do not — the app domain is denied:
+
+```
+avc: denied { read } for name="tcp_rmem"     tcontext=u:object_r:proc_net:s0
+avc: denied { read } for name="tcp_wmem"     tcontext=u:object_r:proc_net:s0
+avc: denied { read } for name="ip_local_port_range"
+avc: denied { getattr } for path="/proc/4341/net/if_inet6"
+avc: denied { mounton } for path=".../state/null-netns"   (with --network=none)
+avc: denied { getattr } for name="/" dev="anon_inodefs"
+```
+
+The first group is the Sentry's netstack reading host sysctls; the `mounton` is
+runsc's null-netns bind mount. Both are the app's SELinux policy, not capabilities,
+and neither can be patched away from inside the runtime.
+
+`--network=none` removes the sysctl reads (and replaces them with the `mounton`
+denial), and the sandbox still exits with EOF and no FATAL — so the silent exit has
+another cause that the logs and `--panic-log` do not reveal.
+
+That is where this ends for now: **rooted Android is green, unrooted is not**, and
+the next step is capturing the Sentry's stdout/stderr directly rather than through
+`--debug-log`.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
