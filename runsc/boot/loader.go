@@ -1556,6 +1556,15 @@ func (l *Loader) checkSubcontainerHostFSAccess(conf *config.Config, spec *specs.
 }
 
 func (l *Loader) prepareSeccompFilters(hostFS filter.HostFSAccess) error {
+	if l.root.conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+		// This filter is a whitelist and kills the process on any syscall it does not
+		// name. In non-root mode the Sentry takes paths the normal policy does not
+		// cover (no chroot, no setup-root), so installing it kills the sandbox with
+		// SIGSYS the first time it strays. There is no host filesystem to protect in
+		// that mode anyway.
+		log.Warningf("non-root mode: not installing the gofer seccomp filter")
+		return nil
+	}
 	if hostFS < filter.HostFSNone || hostFS > filter.HostFSReadWrite {
 		return fmt.Errorf("invalid host filesystem access level: %v", hostFS)
 	}

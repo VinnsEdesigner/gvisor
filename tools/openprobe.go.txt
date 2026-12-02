@@ -1,0 +1,60 @@
+package main
+
+import (
+"fmt"
+"os"
+"syscall"
+)
+
+const (
+oPATH     = 0x200000
+oTMPFILE  = 0x410000
+)
+
+var cases = []struct {
+name  string
+flags int
+path  string
+}{
+{"O_RDONLY", syscall.O_RDONLY, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"O_PATH", oPATH, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"O_PATH|O_CLOEXEC", oPATH | syscall.O_CLOEXEC, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"O_DIRECTORY", syscall.O_RDONLY | syscall.O_DIRECTORY, "/data/user/0/com.vyzorix.agent/files"},
+{"O_CREAT", syscall.O_CREAT | syscall.O_RDWR, "/data/user/0/com.vyzorix.agent/files/probe-created"},
+{"O_TMPFILE", oTMPFILE | syscall.O_RDWR, "/data/user/0/com.vyzorix.agent/files"},
+{"O_NOFOLLOW", syscall.O_RDONLY | syscall.O_NOFOLLOW, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"RDONLY|CLOEXEC", syscall.O_RDONLY | syscall.O_CLOEXEC, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"RDWR|CLOEXEC", syscall.O_RDWR | syscall.O_CLOEXEC, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"RDONLY|CLOEXEC|NOCTTY", syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOCTTY, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"RDONLY|NONBLOCK", syscall.O_RDONLY | syscall.O_NONBLOCK, "/data/user/0/com.vyzorix.agent/files/probe-target"},
+{"WRONLY|CREAT|TRUNC", syscall.O_WRONLY | syscall.O_CREAT | syscall.O_TRUNC, "/data/user/0/com.vyzorix.agent/files/probe-w"},
+{"PATH|DIR|NOFOLLOW", oPATH | syscall.O_DIRECTORY | syscall.O_NOFOLLOW, "/data/user/0/com.vyzorix.agent/files"},
+{"proc-version", syscall.O_RDONLY | syscall.O_CLOEXEC, "/proc/version"},
+{"proc-sys-vm", syscall.O_RDONLY | syscall.O_CLOEXEC, "/proc/sys/vm/mmap_min_addr"},
+{"proc-self-fd", syscall.O_RDONLY, "/proc/self/fd/0"},
+{"proc-self-maps", syscall.O_RDONLY, "/proc/self/maps"},
+}
+
+func main() {
+if len(os.Args) > 1 && os.Args[1] == "child" {
+var idx int
+fmt.Sscanf(os.Args[2], "%d", &idx)
+c := cases[idx]
+fd, err := syscall.Open(c.path, c.flags, 0600)
+fmt.Printf("%s: survived fd=%d err=%v\n", c.name, fd, err)
+return
+}
+for i, c := range cases {
+pid, err := syscall.ForkExec(os.Args[0], []string{os.Args[0], "child", fmt.Sprint(i)},
+&syscall.ProcAttr{Env: []string{}, Files: []uintptr{0, 1, 2}})
+if err != nil {
+fmt.Printf("%s: fork failed %v\n", c.name, err)
+continue
+}
+var ws syscall.WaitStatus
+syscall.Wait4(pid, &ws, 0, nil)
+if ws.Signaled() {
+fmt.Printf("%s: KILLED by signal %v\n", c.name, ws.Signal())
+}
+}
+}

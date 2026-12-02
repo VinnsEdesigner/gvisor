@@ -364,6 +364,39 @@ now the seccomp kill (`SIGSYS`).
 
 **Rooted Android remains the supported configuration, and it is green.**
 
+### The seccomp kill, identified by the kernel
+
+`dmesg` (readable as root) names the rule that no log file would:
+
+```
+type=1326 audit(...): uid=10126 subj=u:r:runas_app:s0
+  exe="/data/user/0/com.vyzorix.agent/files/rt/gvisor-bin/gvisor_sentry"
+  sig=31 arch=c000003e syscall=257 code=0x80000000
+```
+
+* `sig=31` — `SIGSYS`
+* `syscall=257` — `openat`
+* `code=0x80000000` — `SECCOMP_RET_KILL_PROCESS`
+
+So an app-domain seccomp filter kills the Sentry on an `openat`. gVisor's own
+filter is not the culprit: `prepareSeccompFilters` is now skipped in non-root mode
+(the sentry logs "not installing the gofer seccomp filter") and the kill persists.
+
+Two probes narrow it further. Neither `membarrier`, `userfaultfd`,
+`perf_event_open`, `bpf`, `io_uring_setup`, `keyctl`, `add_key`, `swapon`, `reboot`,
+`kexec_load`, `init_module`, `ptrace`, `mount`, `umount2`, `setns`, `unshare`,
+`clone3`, `open_by_handle_at`, `name_to_handle_at`, `quotactl`, `acct`,
+`process_vm_readv` — nor any of fifteen `openat` flag combinations
+(`O_PATH`, `O_TMPFILE`, `O_DIRECTORY`, `O_NOFOLLOW`, `O_CREAT|O_TRUNC`,
+`O_RDONLY|O_CLOEXEC`, on `/proc/version`, `/proc/sys/vm/mmap_min_addr`, …) — is
+killed when a plain app process makes the call.
+
+So the trigger is narrower than "this syscall, these flags, this path", and it is
+Android's policy, not gVisor's: an app cannot relax its own seccomp filter, and the
+kill is silent by design.
+
+Both probes are in `tools/`: `scprobe` (syscall sweep) and `openprobe` (openat flags).
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 

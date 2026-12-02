@@ -1,0 +1,69 @@
+package main
+
+import (
+"fmt"
+"os"
+"syscall"
+"unsafe"
+)
+
+// name, number, and a dummy first argument. The point is not the semantics: it is
+// whether Android's seccomp policy kills the process for making the call at all.
+var calls = []struct {
+name string
+nr   uintptr
+a1   uintptr
+}{
+{"membarrier", 324, 0},
+{"userfaultfd", 323, 0},
+{"perf_event_open", 298, 0},
+{"bpf", 321, 0},
+{"io_uring_setup", 425, 1},
+{"keyctl", 250, 0},
+{"add_key", 248, 0},
+{"swapon", 167, 0},
+{"reboot", 169, 0},
+{"kexec_load", 246, 0},
+{"init_module", 175, 0},
+{"ptrace", 101, 0},
+{"mount", 165, 0},
+{"umount2", 166, 0},
+{"setns", 308, 0},
+{"unshare", 272, 0},
+{"clone3", 435, 0},
+{"open_by_handle_at", 304, 0},
+{"name_to_handle_at", 303, 0},
+{"quotactl", 179, 0},
+{"acct", 163, 0},
+{"process_vm_readv", 310, 0},
+}
+
+func main() {
+if len(os.Args) > 1 && os.Args[1] == "child" {
+idx := 0
+fmt.Sscanf(os.Args[2], "%d", &idx)
+c := calls[idx]
+var buf [16]byte
+_, _, errno := syscall.Syscall(c.nr, c.a1, uintptr(unsafe.Pointer(&buf[0])), 0)
+fmt.Printf("%s: survived errno=%v\n", c.name, errno)
+return
+}
+for i, c := range calls {
+// Fork per call: a SIGSYS kills only the child, so one probe run reports all.
+pid, err := syscall.ForkExec(os.Args[0], []string{os.Args[0], "child", fmt.Sprint(i)}, &syscall.ProcAttr{
+Env:   []string{},
+Files: []uintptr{0, 1, 2},
+})
+if err != nil {
+fmt.Printf("%s: fork failed: %v\n", c.name, err)
+continue
+}
+var ws syscall.WaitStatus
+syscall.Wait4(pid, &ws, 0, nil)
+if ws.Signaled() {
+fmt.Printf("%s: KILLED by signal %v (%d)\n", c.name, ws.Signal(), int(ws.Signal()))
+} else {
+fmt.Printf("%s: exit %d\n", c.name, ws.ExitStatus())
+}
+}
+}
