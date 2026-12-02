@@ -204,6 +204,43 @@ EINVAL.
 Everything above is gated on `--TESTONLY-unsafe-nonroot`, so the rooted path —
 the one that actually works — is unchanged.
 
+## Debugging the unprivileged path without the emulator
+
+`tools/debug-unprivileged.sh` runs the same runsc, with the same flags, as an
+unprivileged host user. Every remaining wall is a *capability* wall — uid != 0,
+`CapEff 0` — and that reproduces on a normal Linux box, so the loop is about 20
+seconds instead of a 10-minute bazel build plus a 7-minute emulator boot.
+
+```
+tools/debug-unprivileged.sh              # host, as nobody
+tools/debug-unprivileged.sh --build      # rebuild first
+tools/debug-unprivileged.sh --keep       # leave the tree to inspect
+tools/debug-unprivileged.sh --device     # same thing on a device, via run-as
+```
+
+### It passes
+
+```
+=== exit=0
+sandbox-ok
+--- first fatal:
+(none)
+```
+
+A gVisor sandbox boots and runs a container process as an unprivileged user with
+no capabilities at all, on the host, with the flags the device uses
+(`--TESTONLY-unsafe-nonroot --overlay2=none --platform=ptrace --network=host
+--ignore-cgroups`).
+
+That is the useful result: the guards are sufficient. The device's remaining
+failure — `creating root file system: invalid argument` — is therefore
+environmental, not a defect in the code path, and the difference to chase is
+narrow: SELinux, and a kernel without `CONFIG_USER_NS`.
+
+Two things the host cannot reproduce, and which still need the device:
+`app_data_file` vs `shell_data_file` for the control socket, and the `/proc/sys`
+reads Android denies.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
