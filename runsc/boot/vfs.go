@@ -707,6 +707,9 @@ func (c *containerMounter) createMountNamespace(ctx context.Context, spec *specs
 
 	mnt, err := c.l.k.VFS().MountDisconnected(ctx, creds, "root", fsName, opts)
 	if err != nil {
+		// Name the inputs: this is where an unprivileged Android run fails, and the
+		// bare EINVAL says nothing about which of them is wrong.
+		log.Warningf("MountDisconnected failed: fsName=%q opts=%+v rootfsConf=%v err=%v", fsName, opts, rootfsConf, err)
 		return nil, fmt.Errorf("creating root file system: %w", err)
 	}
 	defer mnt.DecRef(ctx)

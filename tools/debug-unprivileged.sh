@@ -60,9 +60,32 @@ if [[ "$DEVICE" == 1 ]]; then
     src="${pair%%:*}"; name="${pair##*:}"
     [[ -f "$src" ]] && cp "$src" "$TMP/$name"
   done
-  "$ADB" push "$TMP" /data/local/tmp/rt-stage >/dev/null || exit 1
-  "$ADB" shell "run-as $PKG sh -c 'rm -rf files/rt && mkdir -p files/rt/gvisor-bin files/rt/state files/rt/bundle/rootfs && cp /data/local/tmp/rt-stage/* files/rt/ && cp files/rt/gvisor_sentry files/rt/gvisor-bin/ && chmod 755 files/rt/runsc files/rt/gvisor-bin/*'"
-  "$ADB" shell "run-as $PKG sh -c 'printf \"%s\" \"$(cat /tmp/runsc-unpriv-config.json | sed "s|$WORK/rt/bundle/rootfs|/data/user/0/$PKG/files/rt/bundle/rootfs|" | tr -d \"\\n\")\" > files/rt/bundle/config.json'"
+  # Build the spec on the host: a shell printf through sed mangles the quotes.
+  python3 - "$TMP/config.json" "/data/user/0/$PKG/files/rt/bundle/rootfs" <<'PY'
+import json, sys
+spec = {
+    "ociVersion": "1.0.2",
+    "process": {
+        "terminal": False,
+        "user": {"uid": 0, "gid": 0},
+        "args": ["/bin/sh", "-c", "echo sandbox-ok"],
+        "env": ["PATH=/system/bin:/bin"],
+        "cwd": "/",
+    },
+    "root": {"path": sys.argv[2], "readonly": False},
+    "hostname": "unpriv",
+    "mounts": [
+        {"destination": "/proc", "type": "proc", "source": "proc"},
+        {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "mode=755"]},
+    ],
+    "linux": {"namespaces": [{"type": "mount"}, {"type": "ipc"}, {"type": "uts"}]},
+}
+json.dump(spec, open(sys.argv[1], "w"), indent=2)
+PY
+  "$ADB" shell rm -rf /data/local/tmp/rt-stage >/dev/null 2>&1
+  # `push DIR DEST` creates DEST/DIR; pushing "." puts the files directly in DEST.
+  "$ADB" push "$TMP/." /data/local/tmp/rt-stage >/dev/null || exit 1
+  "$ADB" shell "run-as $PKG sh -c 'rm -rf files/rt && mkdir -p files/rt/gvisor-bin files/rt/state files/rt/bundle/rootfs && cp /data/local/tmp/rt-stage/* files/rt/ && mv files/rt/gvisor_sentry files/rt/gvisor-bin/ 2>/dev/null; for f in gvisor-sentry-prewarmer runsc-fd-parking gvisor-proc-umounter; do mv files/rt/\$f files/rt/gvisor-bin/ 2>/dev/null; done && chmod 755 files/rt/runsc files/rt/gvisor-bin/* && cp files/rt/config.json files/rt/bundle/config.json'"
   log "running on device as the app"
   "$ADB" shell "run-as $PKG sh -c 'cd files/rt && timeout 150 ./runsc --TESTONLY-unsafe-nonroot --overlay2=none --platform=ptrace --network=host --ignore-cgroups --debug --debug-log=\$PWD/dbg.log --root=\$PWD/state run --bundle=\$PWD/bundle dbg > \$PWD/out.txt 2>&1; echo EXIT=\$?; tail -4 \$PWD/out.txt; echo --- fatal:; grep -m1 -E \"FATAL ERROR|panic:\" dbg.log'"
   rm -rf "$TMP"

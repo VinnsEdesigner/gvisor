@@ -241,6 +241,25 @@ Two things the host cannot reproduce, and which still need the device:
 `app_data_file` vs `shell_data_file` for the control socket, and the `/proc/sys`
 reads Android denies.
 
+### What the EINVAL actually is
+
+The instrumented build (`runsc/boot/vfs.go`) prints the inputs at the failure:
+
+```
+MountDisconnected failed: fsName="9p"
+  opts=&{... Data:trans=fd,rfdno=5,wfdno=5,directfs,disable_fifo_open,overlayfs_stale_read ...}
+  rootfsConf=lisafs:none err=invalid argument
+```
+
+So the Sentry is mounting **9P over a file descriptor** (`trans=fd,rfdno=5,wfdno=5`)
+and the kernel rejects the mount data with EINVAL. The host run does the same thing
+and succeeds, so the difference is which descriptor number 5 refers to: the gofer's
+connection is donated as a fixed number by `donations.Transfer(cmd, 3)`, and the
+unprivileged path changes which descriptors the gofer holds.
+
+That is the next thing to chase, and it is now cheap: `tools/debug-unprivileged.sh
+--device` reproduces it in about forty seconds including staging.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
