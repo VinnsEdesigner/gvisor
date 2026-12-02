@@ -146,6 +146,38 @@ different question: with 2, 3 and 5 skipped, the sandbox shares the caller's
 namespaces and root, so what remains is gVisor's syscall emulation with none of its
 host-side isolation — which is exactly the "compatibility, not isolation" trade.
 
+### The unrooted run, wall by wall (latest)
+
+With every guard below in place, an unprivileged run inside an app's own data
+directory now gets through:
+
+| Wall | Fix |
+|---|---|
+| `unable to run a rootless container without userns` (gofer) | warn and continue |
+| `unable to run a rootless container without userns` (sandbox) | warn and continue |
+| `cannot statfs pidfd: permission denied` | the probe returns 0, as its doc says |
+| namespace creation | skipped when euid != 0 |
+| control socket | app data dir is `app_data_file`, which allows it (`shell_data_file` does not) |
+| `chown /dev/stdin: permission denied` | `EACCES` added to the tolerated errnos |
+| `panic: couldn't open /proc/sys/vm/mmap_min_addr` | fall back to the kernel default |
+| `error converting mounts: mount(...)` | `SetupRootFS` skipped in non-root mode |
+| `applying caps to all threads: open /proc/sys/kernel/cap_last_cap` | `--apply-caps` skipped in non-root mode |
+
+and stops at:
+
+```
+starting sandbox: failed to setupFS: creating mount namespace:
+mounting root with overlay: input/output error
+```
+
+That is the Sentry building **its own** root with an overlay mount. Unlike the walls
+above, it is not a step that can be skipped: the sandbox needs a filesystem, and
+runsc's `setupFS` provides it with a mount. Making that work without a mount
+namespace and without `CAP_SYS_ADMIN` is a redesign of the sandbox's filesystem
+setup, not a guard.
+
+So: nine walls removed, and the tenth is structural.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 

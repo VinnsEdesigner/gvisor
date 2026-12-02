@@ -209,8 +209,12 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 		if spawnUnmounter {
 			umounter = openProcUmounter()
 		}
-		if err := sandboxsetup.SetupRootFS(spec, conf, g.mountConfs, g.devIoFD, mountOpener, g.syncFDs.syncChroot, containerID, g.bundleDir); err != nil {
-			util.Fatalf("Error setting up root FS: %v", err)
+		if !conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+			// Needs CAP_SYS_ADMIN; in non-root mode the Sentry serves files
+			// through the gofer, so there is no host mount to make.
+			if err := sandboxsetup.SetupRootFS(spec, conf, g.mountConfs, g.devIoFD, mountOpener, g.syncFDs.syncChroot, containerID, g.bundleDir); err != nil {
+				util.Fatalf("Error setting up root FS: %v", err)
+			}
 		}
 	}
 	// No longer needed past rootfs setup.

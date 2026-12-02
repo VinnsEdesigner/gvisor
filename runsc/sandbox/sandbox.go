@@ -1430,15 +1430,21 @@ func (s *Sandbox) createSandboxProcess(conf *config.Config, args *Args) error {
 				cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 0, Gid: 0}
 			}
 		} else {
-			if rootlessEUID {
-				return fmt.Errorf("unable to run a rootless container without userns")
-			}
-			log.Infof("Sandbox will be started in the current user namespace")
+			// Android: no user namespaces and an unprivileged caller. Refusing here
+			// makes the runtime unusable on such a device, so continue in the
+			// caller's namespace instead. The chroot below is skipped for the same
+			// reason (no CAP_SYS_ADMIN), so what remains is the Sentry's syscall
+			// emulation without host-side isolation.
+			log.Warningf("rootless without a user namespace: starting the sandbox in the current namespaces")
 		}
 		// When running in the caller's defined user namespace, apply the same
 		// capabilities to the sandbox process to ensure it abides to the same
 		// rules.
-		cmd.Args = append(cmd.Args, "--apply-caps=true")
+		if !conf.TestOnlyAllowRunAsCurrentUserWithoutChroot {
+			// Applying caps needs /proc/sys/kernel/cap_last_cap, which Android denies
+			// to an unprivileged process. There is nothing to apply in non-root mode.
+			cmd.Args = append(cmd.Args, "--apply-caps=true")
+		}
 
 		// If we have CAP_SYS_ADMIN, we can create an empty chroot and
 		// bind-mount the executable inside it.
@@ -3184,7 +3190,10 @@ func (s *Sandbox) configureStdios(conf *config.Config, stdios []*os.File) error 
 	for _, file := range stdios {
 		log.Debugf("Changing %q ownership to %d/%d", file.Name(), s.UID, s.GID)
 		if err := file.Chown(s.UID, s.GID); err != nil {
-			if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS) {
+			if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS) || errors.Is(err, unix.EACCES) {
+				// EACCES is what Android returns to an unprivileged process; the
+				// intent of this list is the same: a stdio that cannot be handed to
+				// the sandbox user is a warning, not a reason to fail the container.
 				log.Warningf("can't change an owner of %s: %s", file.Name(), err)
 				continue
 			}

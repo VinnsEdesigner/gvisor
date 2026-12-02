@@ -49,7 +49,15 @@ func init() {
 	// Open the source file.
 	b, err := os.ReadFile(systemMMapMinAddrSource)
 	if err != nil {
-		panic(fmt.Sprintf("couldn't open %s: %v", systemMMapMinAddrSource, err))
+		// Android denies this file to an unprivileged process, and panicking makes
+		// the sandbox unusable there. The value is a floor for where the sandbox may
+		// map memory, so the kernel's default is the conservative choice: mapping
+		// above it is always permitted, and a host with a higher value still refuses
+		// with EPERM, which the caller handles.
+		const defaultMMapMinAddr = 65536
+		fmt.Fprintf(os.Stderr, "cannot read %s (%v); assuming %d", systemMMapMinAddrSource, err, defaultMMapMinAddr)
+		systemMMapMinAddr = pageRoundUpMMapMinAddr(defaultMMapMinAddr)
+		return
 	}
 
 	// Parse the result.
