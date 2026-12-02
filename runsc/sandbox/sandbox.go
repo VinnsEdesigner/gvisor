@@ -3166,6 +3166,13 @@ func (s *Sandbox) waitForStopped() error {
 		if _, err := unix.Wait4(int(pid), &s.status, 0, nil); err != nil {
 			return fmt.Errorf("error waiting the sandbox process: %v", err)
 		}
+		// Say how the sandbox died. A silent exit is otherwise indistinguishable
+		// between a fatal log we did not capture, os.Exit, and a signal.
+		if s.status.Signaled() {
+			log.Warningf("sandbox %q was killed by signal %v (%d)", s.ID, s.status.Signal(), int(s.status.Signal()))
+		} else {
+			log.Warningf("sandbox %q exited with status %d", s.ID, s.status.ExitStatus())
+		}
 		s.Pid.Store(0)
 		return nil
 	}

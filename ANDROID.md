@@ -337,6 +337,33 @@ That is where this ends for now: **rooted Android is green, unrooted is not**, a
 the next step is capturing the Sentry's stdout/stderr directly rather than through
 `--debug-log`.
 
+### The silent exit is SIGSYS: a seccomp kill
+
+`runsc` now logs how the sandbox died:
+
+```
+W sandbox.go:3172] sandbox "dbg" was killed by signal bad system call (31)
+```
+
+Signal 31 is `SIGSYS`, and the only thing that raises it is a seccomp filter with
+`SECCOMP_RET_KILL_PROCESS`. Android installs such a filter on every app process
+before it starts, and it is inherited across `exec`. It applies to both platforms
+(`ptrace` and `systrap` both died the same way), and to `--network=none` and
+`--network=host` alike.
+
+This is not something the runtime can patch around:
+
+* the filter is Android's, installed by zygote in the app's seccomp domain;
+* an app cannot relax its own seccomp policy — that requires a privileged domain;
+* the kill is silent by design: no log, no panic, no exit code to read.
+
+So the unrooted path is blocked by **four** independent platform policies, each
+sufficient on its own: no capabilities (`CapEff 0`), no user namespaces
+(`CONFIG_USER_NS` unset), SELinux (`proc_net` reads, `mounton`, `anon_inodefs`), and
+now the seccomp kill (`SIGSYS`).
+
+**Rooted Android remains the supported configuration, and it is green.**
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
