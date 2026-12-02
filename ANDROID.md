@@ -130,12 +130,12 @@ Every privileged operation on the path, from the code:
 
 | # | Operation | Site | State |
 |---|---|---|---|
-| 1 |  on a pidfd (a probe) |  | **patched** — its own doc says "returns 0 on hosts without pidfs" |
-| 2 | namespace creation (, ...) |   | **patched** — skipped when euid != 0 |
-| 3 | chroot | ,  | already a flag:  |
-| 4 |  |  | already tolerant — logs and continues |
-| 5 | setuid/gid mappings |  | skipped when there is no userns |
-| 6 | control socket placement |  | config: tries the root dir, , ,  |
+| 1 | `fstatfs` on a pidfd (a probe) | `runsc/specutils/specutils.go:758` | **patched** — its own doc says "returns 0 on hosts without pidfs" |
+| 2 | namespace creation (`CLONE_NEWNS`, ...) | `runsc/specutils/namespace.go`, `startInNS` | **patched** — skipped when euid != 0 |
+| 3 | chroot | `runsc/cmd/sentry/sentrycmd/boot.go:482`, `runsc/cmd/gofer.go:348` | already a flag: `--setup-root=false` |
+| 4 | `setrlimit` | `runsc/sandbox/sandbox.go:1170` | already tolerant — logs and continues |
+| 5 | setuid/gid mappings | `runsc/container/container.go` | skipped when there is no userns |
+| 6 | control socket placement | `runsc/sandbox/sandbox.go:97` | config: tries the root dir, `/var/run`, `/run`, `/tmp` |
 
 With 1 and 2 in, an unprivileged run gets past the gofer and stops at 6 — the socket
 cannot be created in any of the four candidate directories, which is a path-length or
