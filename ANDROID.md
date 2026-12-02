@@ -421,6 +421,33 @@ Until then the honest position stands: **rooted Android is green; unrooted is
 blocked by Android's seccomp policy on an `openat` the Sentry makes**, with every
 cheap explanation eliminated and the audit record captured verbatim.
 
+### The IP resolves — to the raw syscall, not the caller
+
+`go tool nm` fails on the stripped Sentry, but **`go tool addr2line` works**: Go keeps
+`pclntab` even in a stripped binary, and it maps the audit record's `ip`:
+
+```
+$ echo 0x41518e | go tool addr2line bazel-bin/runsc/cmd/sentry/gvisor_sentry_/gvisor_sentry
+internal/runtime/syscall/linux.Syscall6
+src/internal/runtime/syscall/linux/asm_linux_amd64.s:36
+```
+
+So the fatal `openat` is a **hand-rolled raw syscall** (`unix.Openat`), not `os.Open`.
+That is the trampoline; the caller is not recoverable from the IP alone.
+
+Two more things are ruled out by measurement:
+
+* **`--directfs=false`** — DirectFS is the obvious suspect, since
+  `pkg/sentry/fsimpl/gofer/directfs_inode.go:60` re-opens host files through
+  `/proc/self/fd/<n>`. Disabling it changes nothing; the Sentry still dies on an
+  `openat`.
+* **a symbols build** — `--@io_bazel_rules_go//go/config:debug=true` fails to link
+  (`-s -w` is still passed), and it would move every address anyway, so the audit
+  `ip` from the shipped binary would not match.
+
+To go further the caller needs a stack, which means either `ptrace` on the Sentry or
+an instrumented build that logs every `unix.Openat` with its path and flags.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
