@@ -260,6 +260,39 @@ unprivileged path changes which descriptors the gofer holds.
 That is the next thing to chase, and it is now cheap: `tools/debug-unprivileged.sh
 --device` reproduces it in about forty seconds including staging.
 
+### Where the unrooted port actually stops
+
+The remaining failure is inside the Sentry's filesystem attach, and it reproduces
+on the device but not on the host with identical flags:
+
+| Flags | Host | Device |
+|---|---|---|
+| `--overlay2=none` (9p over fd) | works | `creating root file system: invalid argument` |
+| `--overlay2=root:memory` (lisafs + memory overlay) | works | `mounting root with overlay: invalid argument` |
+
+The instrumented log names the first one precisely:
+
+```
+MountDisconnected failed: fsName="9p"
+  opts={Data:trans=fd,rfdno=5,wfdno=5,directfs,...} err=invalid argument
+```
+
+and the primitives both paths rely on are **not** denied to an app:
+
+```
+$ run-as com.vyzorix.agent ./probe
+memfd_create: fd=3 errno=0
+socketpair: fds=[4 5] err=<nil>
+```
+
+So this is not a permission wall. The remaining suspects are the descriptor
+numbering the gofer and sentry agree on (`donations.Transfer(cmd, 3)` numbers
+donated FDs by position, and `rfdno=5,wfdno=5` assumes a specific layout), and the
+Sentry's own filesystem mount interacting with Android's kernel.
+
+`tools/debug-unprivileged.sh --device` reproduces either variant in about forty
+seconds, and `OVERLAY2=root:memory` selects the second.
+
 **As it stands, root is still required.** Unrooted, proot is the only container
 mechanism available, and it cannot mount, so it cannot run images.
 
