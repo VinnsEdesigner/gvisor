@@ -492,6 +492,41 @@ That run uses the app's spec verbatim: `proc`, `devpts`, `/dev/shm`, `sysfs` and
 dynamically linked glibc `/bin/sh` in the rootfs (so the Sentry's ELF loader and the
 gofer path are exercised, not just a static binary).
 
+### Docker, in the same unprivileged sandbox
+
+The container tier's Debian rootfs (`docker.io`, `podman`, `runc`, `conmon`) was used
+as the bundle root, `podman system service` was started inside the sandbox, and the
+`docker` CLI was pointed at it — the app's engine arrangement, unrooted:
+
+```
+=== docker version
+client=20.10.24+dfsg1 server=4.3.1
+=== docker info
+Server: 4.3.1 driver=vfs
+=== docker images
+localhost/local/test:1 2.53MB
+=== docker run imported image
+sandbox-ok
+uid=0 gid=0 cwd=/
+=== docker pull busybox (network)
+docker.io/library/busybox:latest
+=== docker run pulled image
+pulled-ok
+=== docker run -v (bind mount)
+vyzorix-bind-ok
+```
+
+and the sandbox exits 0:
+
+```
+W sandbox.go:3174] sandbox "vyz" exited with status 0
+```
+
+So on an unrooted device: pull over the network, run an image, and bind-mount a host
+directory into it all work. `--network=host` on the inner container is required —
+podman's default CNI network wants iptables, which the sandbox's network setup does
+not provide ("could not get iptables version").
+
 ### Fix 1: the `SIGSYS` was the Sentry's own seccomp filter
 
 The earlier conclusion — "Android's app-domain seccomp policy kills the Sentry on an
