@@ -1,10 +1,131 @@
-![gVisor](g3doc/logo.png)
+# gVisor for Vyzorix
 
-[![Build status](https://badge.buildkite.com/3b159f20b9830461a71112566c4171c0bdfd2f980a8e4c0ae6.svg?branch=master)](https://buildkite.com/gvisor/pipeline)
-[![Issue reviver](https://github.com/gvisor/gvisor/actions/workflows/issue_reviver.yml/badge.svg)](https://github.com/gvisor/gvisor/actions/workflows/issue_reviver.yml)
-[![CodeQL](https://github.com/gvisor/gvisor/actions/workflows/codeql.yml/badge.svg)](https://github.com/gvisor/gvisor/actions/workflows/codeql.yml)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17098/badge)](https://www.bestpractices.dev/projects/17098)
-[![code search](https://img.shields.io/badge/code-search-blue)](https://cs.opensource.google/gvisor/gvisor)
+**This is a fork of [gVisor](https://github.com/google/gvisor), not upstream.** It
+exists for one reason: to run the `runsc` runtime on Android, so that the Vyzorix
+agent can run docker and podman images inside its own sandbox — on a device, with no
+`adb` shell, no root requirement in the unrooted configuration, and no host mounts.
+
+The container's own userland is Debian. `podman system service` speaks the Docker
+API, so the `docker` CLI works unchanged. A bind mount inside the sandbox is
+performed by gVisor, not by the device:
+
+```
+$ docker run --rm -v /etc:/hostetc busybox cat /hostetc/debian_version
+12.15
+```
+
+Full details, the patch list and the reproduction steps are in
+[`ANDROID.md`](ANDROID.md).
+
+---
+
+## WARNING: there is no security isolation guarantee in this build
+
+**Do not run untrusted code in this sandbox.** This fork trades isolation for
+compatibility, deliberately and incompletely. Upstream gVisor's isolation claims do
+not describe this build, and the differences are not subtle.
+
+### Why
+
+Android's kernel is built without the namespaces a container runtime is designed
+around, and an unprivileged Android app has no capabilities at all. Both facts are
+load-bearing for gVisor's isolation model, and neither can be worked around from
+inside the runtime — so the fork removes or reduces the layers that depend on them.
+
+| Layer upstream relies on | In this fork | Consequence |
+|---|---|---|
+| **User namespace** (`CONFIG_USER_NS`) | Not available; the sandbox runs in the app's user namespace, as the app's uid (root, if run as root) | A process that escapes the Sentry's syscall emulation lands with the *caller's* privileges. There is no second, stronger wall behind the Sentry. |
+| **PID namespace** (`CONFIG_PID_NS`) | Not available; the sandbox shares the caller's PID namespace | Process isolation, signal delivery and reaping are shared with the app. A container can see and signal the app's processes. |
+| **Sandbox seccomp filter** | Not installed in non-root mode | That filter is a whitelist whose default action is `SECCOMP_RET_KILL_PROCESS`; it bounds which host syscalls the Sentry may make. Without it the Sentry is limited only by Android's own app seccomp policy and SELinux. |
+| **`chroot` in the gofer** (`CAP_SYS_CHROOT`) | Skipped; the gofer serves the bundle by absolute path | The "the gofer can only see the container root" property is no longer enforced by chroot. |
+| **Mount namespace and host mounts** | `SetupRootFS` is skipped; nothing is bind-mounted or overlaid on the host | The container's filesystem is the Sentry's virtual one. Isolation between the container and the host filesystem rests on the gofer's own policy, not on mounts. |
+| **Host settings read from `/proc`** | Some reads are denied and fall back to defaults | The sandbox's view of the host (e.g. `mmap_min_addr`) is partly assumed rather than measured. |
+
+### What is left, and what it is worth
+
+The **syscall-emulation boundary is real**: a container's processes do not call the
+host kernel directly — the Sentry does, in userspace. That is genuine protection
+against kernel exploits and it is why the container works at all.
+
+But the layers that normally sit *around* that boundary — the privilege drop, the
+PID and mount separation, the syscall whitelist, the chroot — are absent or reduced.
+So:
+
+* **Unrooted:** an escape lands as the app. The remaining walls are the app's own
+  sandbox (uid, SELinux, Android's seccomp policy) — that is, you get approximately
+  the security you had before installing gVisor, plus syscall emulation on top.
+* **Rooted:** an escape lands as root. The boundary is the Sentry alone; there is no
+  privilege drop behind it.
+
+### Use it for
+
+Development, testing container images, and running tooling on a device you control.
+
+### Do not use it for
+
+Running untrusted or multi-tenant code, or any workload where a container escape
+reaching the host app's data would matter.
+
+---
+
+## Current state
+
+Verified on an Android 13 (API 33) x86_64 emulator, both as `uid 0` and as an ordinary
+app (`u0_a126`, `CapEff 0`, no user namespace, app-domain SELinux).
+
+| | rooted | unrooted (app) |
+|---|---|---|
+| Debian 12 userland in the sandbox | yes | yes |
+| `podman pull` over the network | yes | yes |
+| `docker` CLI against `podman system service` | yes | yes |
+| `docker run` an image | yes | yes |
+| `docker run -v /etc:/hostetc` (bind mount) | yes | yes |
+| `dockerd` as the engine | no | no |
+
+`dockerd` starts but cannot unpack image layers: its helper re-executes into a chroot
+and calls `pivot_root`. podman unpacks in-process and works end to end, and its
+`system service` exposes the Docker API — so the `docker` CLI is unaffected.
+
+## What this fork changes
+
+Seven patches, each one an upstream assumption made conditional. Nothing in the
+Sentry's syscall implementations is modified.
+
+| File | Change |
+|---|---|
+| `runsc/container/container.go` | an absent `/proc/self/{uid,gid}_map` is the identity mapping, not an error; the rootless refusal becomes a warning |
+| `runsc/specutils/namespace.go` | `KernelSupportsNamespace` via `/proc/self/ns/<name>`; unsupported namespaces are skipped; `MaybeRunAsRoot` returns a real error instead of a `CLONE_NEWUSER` `EINVAL` |
+| `runsc/sandbox/sandbox.go` | rootless refusal relaxed; `EACCES` tolerated on stdio `chown`; `--apply-caps` and `--setup-root` skipped without `CAP_SYS_ADMIN`; the sandbox's exit status is logged |
+| `runsc/cmd/gofer.go` | in non-root mode: `SetupRootFS` skipped, capability resolution skipped, `chroot` skipped, and the served mount root is `spec.Root.Path` rather than `/` |
+| `runsc/boot/loader.go` | the sandbox seccomp filter is not installed in non-root mode — its whitelist kills with `SIGSYS` on the paths that mode takes |
+| `runsc/specutils/specutils.go` | the pidfd probe returns 0 when `fstatfs` is refused, as its own contract says |
+| `pkg/sentry/platform/mmap_min_addr.go` | falls back to the kernel default instead of panicking when the value cannot be read |
+
+`ANDROID.md` explains each one, what failed without it, and how it was measured.
+
+## Building
+
+```sh
+make build TARGETS=runsc
+bazel build //runsc/cmd/sentry:gvisor_sentry //runsc/prewarmer:prewarmer_binary \
+            //runsc/cmd/netgofer:runsc-netgofer //runsc/cmd/metricserver:runsc-metric-server \
+            //runsc/fdparking:fdparking_binary //runsc/procumounter:procumounter_binary
+```
+
+`gvisor-bin/` must hold the real sidecars — `gvisor_sentry` is a separate ~35 MB
+binary, not a symlink to `runsc`. Symlinking it makes the sandbox print usage and
+exit.
+
+`tools/debug-unprivileged.sh` reproduces the unprivileged path on a Linux host in
+about twenty seconds, and on an attached device with `--device`.
+
+---
+
+## Upstream gVisor
+
+Everything below is the upstream README, kept for reference. The isolation guarantees
+it describes are gVisor's own and **do not apply to the Android configuration this
+fork adds** — see the notice above.
 
 ## What is gVisor?
 
