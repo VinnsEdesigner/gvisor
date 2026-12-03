@@ -11,12 +11,12 @@ is a real boundary. See "Not isolation" at the end.
 
 | | rooted | unrooted (app) |
 |---|---|---|
-| Debian 12 userland in the sandbox | ✅ | ✅ |
-| `podman pull` over the network | ✅ | ✅ |
-| `docker` CLI against `podman system service` | ✅ | ✅ |
-| `docker run` an image | ✅ | ✅ |
-| `docker run -v /etc:/hostetc` (bind mount) | ✅ | ✅ |
-| `dockerd` as the engine | ❌ | ❌ |
+| Debian 12 userland in the sandbox | yes | yes |
+| `podman pull` over the network | yes | yes |
+| `docker` CLI against `podman system service` | yes | yes |
+| `docker run` an image | yes | yes |
+| `docker run -v /etc:/hostetc` (bind mount) | yes | yes |
+| `dockerd` as the engine | no | no |
 
 `dockerd` starts but cannot unpack layers: its helper re-executes into a chroot and
 calls `pivot_root`. Use podman's engine — `podman system service` speaks the Docker
